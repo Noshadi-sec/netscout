@@ -36,14 +36,51 @@ def port_to_service(port: int) -> str:
     return COMMON_PORTS.get(port, "unknown")
 
 
+def _parse_port_list(port_spec: str) -> list[int]:
+    """Parse comma-separated port specification into list of ports.
+    
+    Args:
+        port_spec: Comma-separated port specification like '22,80,443'
+    
+    Returns:
+        Sorted list of port numbers
+    
+    Raises:
+        ValueError: If ports are not valid integers or out of range
+    """
+    try:
+        ports = [int(p.strip()) for p in port_spec.split(",")]
+    except ValueError:
+        raise ValueError(f"Invalid port specification '{port_spec}' (ports must be integers)")
+    
+    if not ports:
+        raise ValueError("Port list cannot be empty")
+    
+    # Validate each port
+    for port in ports:
+        if port < 1 or port > 65535:
+            raise ValueError(f"Port {port} out of valid range (1-65535)")
+    
+    return sorted(list(set(ports)))  # Remove duplicates and sort
+
+
 def validate_port_range(port_spec: str) -> Tuple[int, int]:
     """Parse and validate a port range specification.
     
+    Supports three formats:
+    - Range: '1-1024' (inclusive)
+    - Single port: '22'
+    - List: '22,80,443' (returns min-max range, see note below)
+    
+    Note: When using comma-separated ports, this function returns (min, max)
+    which creates a continuous range scan. For scanning only specific ports,
+    use parse_port_list() instead.
+    
     Args:
-        port_spec: Port range like '1-1024' or single/comma-separated ports '22,80,443'
+        port_spec: Port range like '1-1024' or '22,80,443'
     
     Returns:
-        Tuple of (start_port, end_port)
+        Tuple of (start_port, end_port) where end_port is inclusive
     
     Raises:
         ValueError: If port specification is invalid or ports out of range
@@ -58,13 +95,8 @@ def validate_port_range(port_spec: str) -> Tuple[int, int]:
             raise ValueError(f"Invalid port range '{port_spec}' (ports must be integers)")
     else:
         # Single port or comma-separated list
-        try:
-            ports = [int(p.strip()) for p in port_spec.split(",")]
-            if not ports:
-                raise ValueError("Port list cannot be empty")
-            start, end = min(ports), max(ports)
-        except ValueError as e:
-            raise ValueError(f"Invalid port specification '{port_spec}' (ports must be integers)")
+        ports = _parse_port_list(port_spec)
+        start, end = ports[0], ports[-1]
     
     # Validate port ranges
     if start < 1 or start > 65535:
@@ -75,6 +107,45 @@ def validate_port_range(port_spec: str) -> Tuple[int, int]:
         raise ValueError(f"Start port {start} is greater than end port {end}")
     
     return start, end
+
+
+def parse_port_list(port_spec: str) -> list[int]:
+    """Parse port specification and return explicit list of ports.
+    
+    Supports three formats:
+    - Range: '1-1024' (expands to all ports in range)
+    - Single port: '22'
+    - List: '22,80,443' (returns only specified ports)
+    
+    Args:
+        port_spec: Port specification string
+    
+    Returns:
+        Sorted list of unique port numbers
+    
+    Raises:
+        ValueError: If port specification is invalid or ports out of range
+    """
+    if "-" in port_spec:
+        parts = port_spec.split("-")
+        if len(parts) != 2:
+            raise ValueError(f"Invalid port range '{port_spec}' (use format: start-end)")
+        try:
+            start, end = int(parts[0].strip()), int(parts[1].strip())
+        except ValueError:
+            raise ValueError(f"Invalid port range '{port_spec}' (ports must be integers)")
+        
+        if start < 1 or start > 65535:
+            raise ValueError(f"Start port {start} out of valid range (1-65535)")
+        if end < 1 or end > 65535:
+            raise ValueError(f"End port {end} out of valid range (1-65535)")
+        if start > end:
+            raise ValueError(f"Start port {start} is greater than end port {end}")
+        
+        return list(range(start, end + 1))
+    else:
+        # Single port or comma-separated list
+        return _parse_port_list(port_spec)
 
 
 def is_valid_cidr(cidr: str) -> bool:
