@@ -15,7 +15,13 @@ from netscout.scanner import (
     analyze_http_headers,
 )
 from netscout.resolver import resolve, reverse_lookup, resolve_all
-from netscout.utils import port_to_service, is_valid_ip, validate_port_range
+from netscout.utils import (
+    port_to_service,
+    is_valid_ip,
+    is_valid_cidr,
+    expand_cidr,
+    validate_port_range,
+)
 
 
 def main():
@@ -33,12 +39,18 @@ def main():
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
     # Scan subcommand
-    scan_parser = subparsers.add_parser("scan", help="Scan TCP ports on a host")
-    scan_parser.add_argument("host", help="Target hostname or IP address")
+    scan_parser = subparsers.add_parser("scan", help="Scan TCP ports on a host or CIDR block")
+    scan_parser.add_argument("host", nargs="?", help="Target hostname or IP address")
     scan_parser.add_argument(
         "--ports",
         default="1-1024",
         help="Port range to scan (e.g., 1-1024 or 22,80,443)",
+    )
+    scan_parser.add_argument(
+        "--cidr",
+        type=str,
+        default=None,
+        help="CIDR block to scan (e.g., 192.168.1.0/24) instead of single host",
     )
     scan_parser.add_argument(
         "--timeout",
@@ -239,18 +251,30 @@ def _write_output(output: str, output_file: str = None) -> None:
 
 def _handle_scan(args):
     """Handle the scan subcommand."""
-    host = args.host
-    dns_timeout = getattr(args, "dns_timeout", 3.0)
-
-    # Validate host
-    if not is_valid_ip(host):
-        resolved = resolve(host, timeout=dns_timeout)
-        if not resolved:
-            print(f"Error: Could not resolve {host}", file=sys.stderr)
+    # Validate that either host or --cidr is provided
+    if args.cidr:
+        if not is_valid_cidr(args.cidr):
+            print(f"Error: {args.cidr} is not valid CIDR notation", file=sys.stderr)
             sys.exit(1)
-        host = resolved
-        if getattr(args, "output", "text") == "text" and not getattr(args, "output_file"):
-            print(f"Resolved {args.host} to {host}")
+        hosts = list(expand_cidr(args.cidr))
+        if not hosts:
+            print(f"Error: CIDR block {args.cidr} contains no hosts", file=sys.stderr)
+            sys.exit(1)
+    elif args.host:
+        dns_timeout = getattr(args, "dns_timeout", 3.0)
+        if not is_valid_ip(args.host):
+            resolved = resolve(args.host, timeout=dns_timeout)
+            if not resolved:
+                print(f"Error: Could not resolve {args.host}", file=sys.stderr)
+                sys.exit(1)
+            hosts = [resolved]
+            if getattr(args, "output", "text") == "text" and not getattr(args, "output_file"):
+                print(f"Resolved {args.host} to {hosts[0]}")
+        else:
+            hosts = [args.host]
+    else:
+        print("Error: Provide either a host or use --cidr", file=sys.stderr)
+        sys.exit(1)
 
     # Parse port specification
     try:
@@ -267,71 +291,91 @@ def _handle_scan(args):
     rate_limit = getattr(args, "rate_limit", 0.0)
     show_progress = output_format == "text" and not quiet and not output_file
     
-    if show_progress:
-        print(f"Scanning {host} {protocol.upper()} ports {start}-{end}...")
+    all_results = []
+    for host in hosts:
+        if show_progress and len(hosts) > 1:
+            print(f"Scanning {host} {protocol.upper()} ports {start}-{end}...")
+        elif show_progress:
+            print(f"Scanning {host} {protocol.upper()} ports {start}-{end}...")
 
-    if protocol == "udp":
-        open_ports = scan_udp_range_concurrent(
-            host,
-            start,
-            end,
-            timeout=args.timeout,
-            max_workers=args.workers,
-            show_progress=show_progress,
-            rate_limit=rate_limit,
-        )
-        banners_dict = {}
-    else:
-        open_ports = scan_range_concurrent(
-            host,
-            start,
-            end,
-            timeout=args.timeout,
-            max_workers=args.workers,
-            show_progress=show_progress,
-            rate_limit=rate_limit,
-        )
-        # Grab banners if requested and protocol is TCP
-        if grab_banners and open_ports:
-            banners_dict = grab_banner_concurrent(
+        if protocol == "udp":
+            open_ports = scan_udp_range_concurrent(
                 host,
-                open_ports,
+                start,
+                end,
                 timeout=args.timeout,
                 max_workers=args.workers,
                 show_progress=show_progress,
                 rate_limit=rate_limit,
             )
-        else:
             banners_dict = {}
+        else:
+            open_ports = scan_range_concurrent(
+                host,
+                start,
+                end,
+                timeout=args.timeout,
+                max_workers=args.workers,
+                show_progress=show_progress,
+                rate_limit=rate_limit,
+            )
+            # Grab banners if requested and protocol is TCP
+            if grab_banners and open_ports:
+                banners_dict = grab_banner_concurrent(
+                    host,
+                    open_ports,
+                    timeout=args.timeout,
+                    max_workers=args.workers,
+                    show_progress=show_progress,
+                    rate_limit=rate_limit,
+                )
+            else:
+                banners_dict = {}
+
+        all_results.append({
+            "host": host,
+            "open_ports": open_ports,
+            "banners_dict": banners_dict,
+        })
 
     if output_format == "json":
         result = {
-            "host": host,
             "protocol": protocol,
             "ports_scanned": f"{start}-{end}",
-            "open_ports": [
+            "results": [
                 {
-                    "port": port,
-                    "service": port_to_service(port),
-                    "banner": banners_dict.get(port) if banners_dict else None
+                    "host": r["host"],
+                    "open_ports": [
+                        {
+                            "port": port,
+                            "service": port_to_service(port),
+                            "banner": r["banners_dict"].get(port) if r["banners_dict"] else None
+                        }
+                        for port in r["open_ports"]
+                    ]
                 }
-                for port in open_ports
+                for r in all_results
             ]
         }
         output = json.dumps(result, indent=2)
     else:
-        if open_ports:
-            lines = [f"Open {protocol.upper()} ports on {host}:"]
-            for port in open_ports:
-                service = port_to_service(port)
-                if banners_dict and port in banners_dict:
-                    lines.append(f"  {port:5d} - {service}")
-                    lines.append(f"           Banner: {banners_dict[port][:60]}...")
-                else:
-                    lines.append(f"  {port:5d} - {service}")
-            output = "\n".join(lines)
-        else:
-            output = f"No open {protocol.upper()} ports found on {host} in range {start}-{end}"
+        lines = []
+        for r in all_results:
+            host = r["host"]
+            open_ports = r["open_ports"]
+            banners_dict = r["banners_dict"]
+            if open_ports:
+                lines.append(f"Open {protocol.upper()} ports on {host}:")
+                for port in open_ports:
+                    service = port_to_service(port)
+                    if banners_dict and port in banners_dict:
+                        lines.append(f"  {port:5d} - {service}")
+                        lines.append(f"           Banner: {banners_dict[port][:60]}...")
+                    else:
+                        lines.append(f"  {port:5d} - {service}")
+            else:
+                lines.append(f"No open {protocol.upper()} ports found on {host} in range {start}-{end}")
+        output = "\n".join(lines) if lines else f"No open {protocol.upper()} ports found in range {start}-{end}"
 
     _write_output(output, output_file)
 
