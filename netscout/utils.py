@@ -20,7 +20,7 @@ COMMON_PORTS = {
     135: "RPC", 139: "NetBIOS", 161: "SNMP", 162: "SNMP-Trap",
     389: "LDAP", 636: "LDAPS", 873: "Rsync", 993: "IMAPS",
     995: "POP3S", 1521: "Oracle", 2049: "NFS", 3690: "SVN",
-    4369: "EPMD", 5060: "SIP", 5061: "SIP-TLS", 5432: "PostgreSQL",
+    4369: "EPMD", 5060: "SIP", 5061: "SIP-TLS",
 }
 
 
@@ -160,47 +160,5 @@ def is_valid_cidr(cidr: str) -> bool:
     try:
         ipaddress.ip_network(cidr, strict=False)
         return True
-    except (ValueError, TypeError):
-        return False
-
-
-def expand_cidr(cidr: str) -> Iterator[str]:
-    """Yield all host IP addresses in a CIDR block.
-    
-    Args:
-        cidr: CIDR notation string (e.g., '192.168.1.0/24')
-    
-    Yields:
-        IP address strings
-    
-    Raises:
-        ValueError: If CIDR notation is invalid
-    """
-    if not isinstance(cidr, str):
-        raise TypeError(f"cidr must be a string, got {type(cidr).__name__}")
-    
-    try:
-        network = ipaddress.ip_network(cidr, strict=False)
-    except ValueError as e:
-        raise ValueError(f"Invalid CIDR notation '{cidr}': {e}")
-    except TypeError as e:
-        raise ValueError(f"Invalid CIDR notation '{cidr}': {e}")
-    
-    for host in network.hosts():
-        yield str(host)
-
-
-def is_valid_ip(address: str) -> bool:
-    """Return True if address is a valid IPv4 or IPv6 address.
-    
-    Args:
-        address: IP address string to validate
-    
-    Returns:
-        True if valid IP address, False otherwise
-    """
-    try:
-        ipaddress.ip_address(address)
-        return True
-    except ValueError:
+    except (ipaddress.AddressValueError, ipaddress.NetmaskValueError, ValueError):
         return False
